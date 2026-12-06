@@ -9,7 +9,7 @@
 
 **Queue, review, and resume Telegram downloads from one desktop app.**
 
-[📥 Download](https://github.com/Jusedawg/TeleDM/releases/latest) • [📚 Quick Start](#-quick-start--usage) • [🐛 Report an Issue](https://github.com/Jusedawg/TeleDM/issues)
+[📥 Download](https://github.com/Jusedawg/TeleDM/releases/latest) • [📚 Quick Start](#-quick-start--usage) • [📸 Screenshots](#-screenshots) • [🐛 Report an Issue](https://github.com/Jusedawg/TeleDM/issues)
 
 </div>
 
@@ -149,6 +149,12 @@ With concurrency set to `2` or more, each file uses the standard method. Small f
 | `teledmdb.db` | Queue, download history, and saved archive test results |
 | `teledmlog.log` | Application log |
 | `sessions/` | Telegram sign-in session |
+
+## 📸 Screenshots
+
+### Main Window
+
+![TeleDM main window showing the download queue, progress bars, and download controls](docs/screenshots/main-window.png)
 
 ## 💡 Tips & FAQ
 

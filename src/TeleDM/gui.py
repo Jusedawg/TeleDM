@@ -378,7 +378,7 @@ class TeleDMGUI:
                 self.root.after(0, lambda msg=error_message: self._log(f"Connection error: {msg}"))
                 self.root.after(0, lambda: self.pause_queue_btn.configure(state="normal"))
                 self.root.after(
-                    0, lambda msg=error_message: messagebox.showerror("Connection Error", f"Failed to connect:\n{msg}")
+                    0, lambda msg=error_message: messagebox.showerror("Connection Error", f"Failed to connect:\n{msg}", parent=self.root)
                 )
 
         threading.Thread(target=connect_thread, daemon=True).start()
@@ -417,12 +417,10 @@ class TeleDMGUI:
 
     def _browse_chats(self):
         if not self.telegram_client.initialized or not self.download_manager.running:
-            messagebox.showwarning("Not Connected", "Connect to Telegram before browsing chats.")
+            messagebox.showwarning("Not Connected", "Connect to Telegram before browsing chats.", parent=self.root)
             return
 
-        window = tk.Toplevel(self.root)
-        window.title("Browse Telegram Chats and Topics")
-        window.transient(self.root)
+        window = self._new_dialog("Browse Telegram Chats and Topics")
         frame = ttk.Frame(window, padding=16)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(1, weight=1)
@@ -497,7 +495,7 @@ class TeleDMGUI:
 
         def open_files_link():
             link = simpledialog.askstring(
-                "Open Files Link", "Paste the Download link or a message link from the Files channel.", parent=window
+                "Open Files Link", "Paste the Download link or a message link from the Files channel.", parent=self.root
             )
             window.grab_set()
             if not link or not link.strip():
@@ -543,13 +541,11 @@ class TeleDMGUI:
         close_btn = ttk.Button(frame, text="Close", command=close_window)
         close_btn.grid(row=4, column=0, sticky="w", pady=(6, 0))
         window.protocol("WM_DELETE_WINDOW", close_window)
-        window.grab_set()
+        self._present_dialog(window)
         run_job(self.telegram_client.list_joined_chats(), "Loading joined chats…", show_chats)
 
     def _show_add_download(self):
-        window = tk.Toplevel(self.root)
-        window.title("Add Download")
-        window.transient(self.root)
+        window = self._new_dialog("Add Download")
         frame = ttk.Frame(window, padding=16)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(1, weight=1)
@@ -619,7 +615,7 @@ class TeleDMGUI:
         submit_btn.pack(side="right", padx=(0, 8))
         window.bind("<Return>", submit)
         window.bind("<Escape>", lambda _event: window.destroy())
-        window.grab_set()
+        self._present_dialog(window)
         entries[0].focus_set()
 
     def _expanded_archive_rows(self):
@@ -780,9 +776,7 @@ class TeleDMGUI:
 
     def _show_archive_review(self, matches, proceed, cancel, *, approve=None, saved_tests=None):
         review_only = approve is not None
-        window = tk.Toplevel(self.root)
-        window.title("Review Possible Duplicates")
-        window.transient(self.root)
+        window = self._new_dialog("Review Possible Duplicates")
         frame = ttk.Frame(window, padding=14)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(0, weight=1)
@@ -1206,7 +1200,6 @@ class TeleDMGUI:
 
         table.bind("<<TreeviewSelect>>", show_selection)
         window.protocol("WM_DELETE_WINDOW", close)
-        window.grab_set()
 
         if review_only:
             table.bind("<Configure>", lambda _event: self.root.after_idle(remember_column_widths))
@@ -1216,7 +1209,6 @@ class TeleDMGUI:
             table.bind("<ButtonRelease-1>", release_heading)
             window.bind("<Configure>", remember_geometry)
             window.bind("<Destroy>", save_review_state)
-            self._restore_review_geometry(window, saved_geometry)
             filter_combo.bind("<<ComboboxSelected>>", change_result_filter)
 
             def extend_selection(neighbor):
@@ -1255,17 +1247,42 @@ class TeleDMGUI:
 
             saved_row = next((str(index) for index, match in enumerate(matches) if saved_file_id in match.file_ids), None)
             refresh_result_filter(saved_row)
+        self._present_dialog(window, saved_geometry=saved_geometry)
+        if review_only:
             table.focus_set()
+            if table.focus():
+                table.see(table.focus())
+
+    def _new_dialog(self, title):
+        window = tk.Toplevel(self.root)
+        window.withdraw()
+        window.title(title)
+        window.transient(self.root)
+        return window
+
+    def _present_dialog(self, window, *, saved_geometry=""):
+        window.update_idletasks()
+        if not self._restore_review_geometry(window, saved_geometry):
+            width, height = window.winfo_reqwidth(), window.winfo_reqheight()
+            x = self.root.winfo_x() + (self.root.winfo_width() - width) // 2
+            y = self.root.winfo_y() + (self.root.winfo_height() - height) // 2
+            self._place_dialog(window, width, height, x, y)
+        window.deiconify()
+        window.grab_set()
 
     @staticmethod
     def _restore_review_geometry(window, saved_geometry):
         try:
             width, height, x, y = map(int, saved_geometry.split())
         except ValueError:
-            return
+            return False
         if width <= 0 or height <= 0 or max(width, height, abs(x), abs(y)) >= 2**30:
-            return
+            return False
+        TeleDMGUI._place_dialog(window, width, height, x, y, restore_size=True)
+        return True
 
+    @staticmethod
+    def _place_dialog(window, width, height, x, y, *, restore_size=False):
         left, top = window.winfo_vrootx(), window.winfo_vrooty()
         right, bottom = left + window.winfo_vrootwidth(), top + window.winfo_vrootheight()
         if window.tk.call("tk", "windowingsystem") == "win32":
@@ -1282,13 +1299,19 @@ class TeleDMGUI:
             if monitor and user32.GetMonitorInfoW(HMONITOR(monitor), byref(info)):
                 left, top, right, bottom = info.work.left, info.work.top, info.work.right, info.work.bottom
 
-        width = min(width, max(1, right - left))
-        height = min(height, max(1, bottom - top - 48))
-        # Keep a reachable part of the title bar on the monitor, including monitors with negative coordinates.
-        visible_width = min(width, 96)
-        x = min(max(x, left - width + visible_width), right - visible_width)
-        y = min(max(y, top), max(top, bottom - 48))
-        window.geometry(f"{width}x{height}+{x}+{y}")
+        clamped_width = min(width, max(1, right - left))
+        clamped_height = min(height, max(1, bottom - top - 48))
+        if restore_size:
+            # Preserve a saved position as long as the title bar remains reachable.
+            visible_width = min(clamped_width, 96)
+            x = min(max(x, left - clamped_width + visible_width), right - visible_width)
+            y = min(max(y, top), max(top, bottom - 48))
+        else:
+            x = min(max(x, left), right - clamped_width)
+            y = min(max(y, top), max(top, bottom - 48 - clamped_height))
+
+        size = f"{clamped_width}x{clamped_height}" if restore_size or (width, height) != (clamped_width, clamped_height) else ""
+        window.geometry(f"{size}+{x}+{y}")
 
     def _update_queue_pause_button(self):
         text = "Resume Queue" if self.download_manager.queue_paused else "Pause Queue"
@@ -1348,7 +1371,7 @@ class TeleDMGUI:
         """Cancel the selected download."""
         file_id = self._get_selected_file_id()
         if not file_id:
-            messagebox.showwarning("No Selection", "Please select a download to cancel")
+            messagebox.showwarning("No Selection", "Please select a download to cancel", parent=self.root)
             return
 
         if not self.download_manager:
@@ -1370,7 +1393,7 @@ class TeleDMGUI:
         """Retry the selected download."""
         file_id = self._get_selected_file_id()
         if not file_id:
-            messagebox.showwarning("No Selection", "Please select a download to retry")
+            messagebox.showwarning("No Selection", "Please select a download to retry", parent=self.root)
             return
 
         if not self.download_manager:
@@ -1392,14 +1415,14 @@ class TeleDMGUI:
         """Remove the selected download from the database."""
         file_id = self._get_selected_file_id()
         if not file_id:
-            messagebox.showwarning("No Selection", "Please select a download to remove")
+            messagebox.showwarning("No Selection", "Please select a download to remove", parent=self.root)
             return
 
         if not self.download_manager:
             return
 
         result = messagebox.askyesno(
-            "Confirm Remove", f"Remove download {file_id} from database?"
+            "Confirm Remove", f"Remove download {file_id} from database?", parent=self.root
         )
         if not result:
             return
@@ -1724,9 +1747,7 @@ class TeleDMGUI:
 
     def _show_settings(self):
         config = self.config_manager.get_download_config()
-        window = tk.Toplevel(self.root)
-        window.title("TeleDM Settings")
-        window.transient(self.root)
+        window = self._new_dialog("TeleDM Settings")
         frame = ttk.Frame(window, padding=16)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(1, weight=1)
@@ -1822,7 +1843,7 @@ class TeleDMGUI:
         ttk.Button(actions, text="Save", command=save).pack(side="right", padx=(0, 8))
         window.bind("<Return>", save)
         window.bind("<Escape>", lambda _event: window.destroy())
-        window.grab_set()
+        self._present_dialog(window)
         path_entry.focus_set()
 
     def _save_download_path(self, _event=None):
@@ -1833,7 +1854,7 @@ class TeleDMGUI:
 
     def _browse_path(self):
         """Browse for download directory."""
-        path = filedialog.askdirectory(initialdir=self.download_path_var.get())
+        path = filedialog.askdirectory(parent=self.root, initialdir=self.download_path_var.get())
         if path:
             self.download_path_var.set(path)
             self._save_download_path()

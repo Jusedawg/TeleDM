@@ -7,6 +7,7 @@ import sys
 import argparse
 from pathlib import Path
 
+from . import __version__
 from .utils import LogManager, ConfigManager, get_app_dir, get_config_path
 from .configure import main as configure_main
 
@@ -22,7 +23,7 @@ def main():
     parser.add_argument(
         "--version",
         action="version",
-        version="TeleDM 1.0.0"
+        version=f"TeleDM {__version__}"
     )
     
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
@@ -33,10 +34,10 @@ def main():
         help="Configure TeleDM (API credentials, download settings)"
     )
     
-    # Run subcommand (optional, same as running with no args)
+    # Run subcommand
     run_parser = subparsers.add_parser(
         "run",
-        help="Launch the TeleDM GUI (default action)"
+        help="Launch the TeleDM GUI"
     )
     
     # Info subcommand
@@ -66,7 +67,7 @@ def show_info():
     print("=" * 60)
     print("TeleDM - Telegram Download Manager")
     print("=" * 60)
-    print(f"Version: 1.0.0")
+    print(f"Version: {__version__}")
     print(f"Application Directory: {get_app_dir()}")
     print(f"Config File: {get_config_path()}")
     

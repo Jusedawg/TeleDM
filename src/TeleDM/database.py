@@ -424,6 +424,22 @@ class Database:
                 row = await cursor.fetchone()
                 return self._row_to_record(row) if row else None
 
+    async def move_queued_destinations(self, destinations) -> int:
+        async with self._lock:
+            try:
+                async with self._conn.executemany("""
+                    UPDATE downloads
+                    SET file_name = ?, download_path = ?, progress = 0, downloaded_bytes = 0
+                    WHERE id = ? AND download_path = ?
+                        AND status IN ('held', 'pending', 'paused', 'possible_duplicate', 'failed')
+                """, destinations) as cursor:
+                    changed = cursor.rowcount
+                await self._conn.commit()
+            except BaseException:
+                await self._conn.rollback()
+                raise
+            return changed
+
     async def recover_pending_downloads(self) -> List[DownloadRecord]:
         async with self._lock:
             async with self._conn.execute(

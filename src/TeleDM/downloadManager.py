@@ -77,7 +77,7 @@ class DownloadManager:
     # LIFECYCLE METHODS
     # -------------------------------------------------------------------------
 
-    async def start(self):
+    async def start(self, *, output_dir=None):
         if self.running:
             return
 
@@ -91,7 +91,11 @@ class DownloadManager:
         self.running = True
         self.logger.info("DownloadManager started")
 
-        await self._load_pending_downloads()
+        try:
+            await self._load_pending_downloads(output_dir)
+        except Exception:
+            await self.stop()
+            raise
 
         if self.running:
             self.worker_loop = asyncio.get_running_loop()
@@ -384,6 +388,47 @@ class DownloadManager:
         if record.chat_id and archive_selection_key(name):
             return re.sub(rf"^{re.escape(str(record.chat_id))}_(?:album-?[0-9]+_)?", "", name, count=1)
         return name
+
+    async def move_queue_to_download_folder(self, output_dir):
+        """Redirect existing queue entries while leaving active transfers and files on disk alone."""
+        directory = Path(output_dir).expanduser().resolve()
+        async with self.destination_lock:
+            if not self.running:
+                raise RuntimeError("Connect to Telegram before moving the queue.")
+            directory.mkdir(parents=True, exist_ok=True)
+            records = await self.db.get_all_downloads()
+            movable = {"held", "pending", "paused", "possible_duplicate", "failed"}
+            reserved = {}
+            old_rows = []
+            split_groups = set()
+            for record in records:
+                if not record.download_path:
+                    continue
+                path = Path(record.download_path)
+                if path.parent == directory:
+                    if record.status in movable or record.status == "downloading":
+                        reserved.setdefault(path, set()).add(record.id)
+                elif record.status in movable:
+                    key, is_volume = self._archive_context(record)
+                    if is_volume:
+                        split_groups.add(key)
+                    old_rows.append((record, path, key))
+
+            if not old_rows:
+                return 0
+            batches = {}
+            for record, path, key in reversed(old_rows):
+                batches.setdefault(key if key in split_groups else record.id, []).append((record, path))
+
+            destinations = []
+            numbers = self._folder_ordinals(directory)
+            for batch in batches.values():
+                entries = [(record.id, path.name, record.file_size) for record, path in batch]
+                paths = self._choose_destinations(directory, entries, reserved, numbers=numbers)
+                for (record, _), target in zip(batch, paths):
+                    reserved.setdefault(target, set()).add(record.id)
+                    destinations.append((target.name, str(target), record.id, record.download_path))
+            return await self.db.move_queued_destinations(destinations)
 
     async def check_download_folder(self, output_dir, *, file_ids=None, use_original_names=False):
         if not self.running:
@@ -936,8 +981,13 @@ class DownloadManager:
     # UTILS
     # -------------------------------------------------------------------------
 
-    async def _load_pending_downloads(self):
+    async def _load_pending_downloads(self, output_dir=None):
         pending = await self.db.recover_pending_downloads()
+        if output_dir:
+            moved = await self.move_queue_to_download_folder(output_dir)
+            if moved:
+                pending = await self.db.recover_pending_downloads()
+                self.logger.info("Updated the download folder for %s queued files.", moved)
         for rec in pending:
             self._enqueue_record(rec)
         self.logger.info(f"{len(pending)} pending downloads loaded")

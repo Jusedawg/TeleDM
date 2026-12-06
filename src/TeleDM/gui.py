@@ -328,6 +328,7 @@ class TeleDMGUI:
 
     def _connect(self):
         """Connect to Telegram and start download manager."""
+        output_dir = self.download_path_var.get().strip()
         def connect_thread():
             error_message = None
             try:
@@ -359,7 +360,7 @@ class TeleDMGUI:
                 # Register callbacks and start download manager
                 self.download_manager.status_callbacks.append(self._on_download_event)
 
-                future = self._run_async(self.download_manager.start())
+                future = self._run_async(self.download_manager.start(output_dir=output_dir))
                 future.result(timeout=10)
 
                 self.root.after(0, lambda: self.status_var.set("Connected"))
@@ -1438,9 +1439,10 @@ class TeleDMGUI:
         check_versions = self.skip_older_archives.get()
 
         async def check():
+            redirected = await self.download_manager.move_queue_to_download_folder(output_dir)
             result = await self.download_manager.check_download_folder(output_dir)
             matches = await self.download_manager.review_archive_versions(output_dir) if check_versions else []
-            return result, matches
+            return result, matches, redirected
 
         future = self._run_async(check())
 
@@ -1451,9 +1453,11 @@ class TeleDMGUI:
             self.checking_folder = False
             self.check_folder_btn.configure(state="normal")
             try:
-                result, matches = future.result()
+                result, matches, redirected = future.result()
                 checked, found, moved, unknown, _ = result
                 summary = f"Checked {checked:,} queued files. Marked {found:,} complete."
+                if redirected:
+                    summary += f" Updated the download folder for {redirected:,} queued files."
                 if moved:
                     summary += f" Matched the filenames of {moved:,} remaining archive parts."
                 if unknown:

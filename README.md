@@ -1,25 +1,87 @@
-# TeleDM 1.2.0
+# 🚀 Telegram Download Manager v1.2.0
+
+<div align="center">
+
+![Python](https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python)
+![Tkinter](https://img.shields.io/badge/GUI-Tkinter-FF6B35?style=for-the-badge)
+[![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
+[![GitHub Release](https://img.shields.io/github/v/release/Jusedawg/TeleDM?style=for-the-badge)](https://github.com/Jusedawg/TeleDM/releases/latest)
+
+**Queue, review, and resume Telegram downloads from one desktop app.**
+
+[📥 Download](https://github.com/Jusedawg/TeleDM/releases/latest) • [📚 Quick Start](#-quick-start--usage) • [🐛 Report an Issue](https://github.com/Jusedawg/TeleDM/issues)
+
+</div>
+
+---
+
+## ✨ Why Choose Telegram Download Manager?
 
 TeleDM is a desktop download manager for Telegram. Browse joined channels, groups, and forum topics, build a queue, and choose which files to download. It keeps queue history, download progress, and your review preferences between sessions.
 
-## Install and run on Windows
+## 🌟 Features
 
-Run these commands in PowerShell from a folder where you want to keep the project. Use a Python installation with Tkinter.
+<div align="center">
+
+| Feature | Description |
+| --- | --- |
+| 📂 **Browse Telegram** | Queue attachments from joined chats, forum topics, or a linked Files channel. |
+| 📋 **Manage the queue** | Select split archives together and pause, resume, retry, or clear downloads. |
+| 📊 **Track progress** | See total size, verified downloaded bytes, speed, and queue counts. |
+| 🔄 **Resume downloads** | Reuse verified partials and choose a transfer method for large files. |
+| 🔎 **Check archives** | Compare both folders, find newer versions, and review possible duplicates. |
+| 💾 **Pick up where you left off** | Restore the queue, filters, test results, and review layout. |
+
+</div>
+
+## 🚀 Quick Start & Usage
+
+### 1️⃣ Installation
+
+Use a Python installation with Tkinter. Download the Python wheel from [GitHub Releases](https://github.com/Jusedawg/TeleDM/releases/latest), or install from a checkout in Windows PowerShell.
 
 ```powershell
 git clone https://github.com/Jusedawg/TeleDM.git
 Set-Location TeleDM
 py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .
+```
+
+For an existing checkout, open its folder and run the install command again after pulling updates.
+
+### 2️⃣ Configuration
+
+```powershell
 .\.venv\Scripts\teledm.exe config
+```
+
+Run `config` for initial setup or when changing Telegram credentials. You’ll need your API ID, API hash, and phone number. [Getting API credentials](#-getting-api-credentials)
+
+### 3️⃣ Running the Application
+
+```powershell
 .\.venv\Scripts\teledm.exe run
 ```
 
-For an existing checkout, open its folder and run the install command again after pulling updates. Run `config` for initial setup or when changing Telegram credentials. Get an API ID and API hash from Telegram's **API development tools** and enter them with your phone number. [Telegram's API credential instructions](https://core.telegram.org/api/obtaining_api_id)
-
 Click **Connect** after launching TeleDM. If Telegram asks for a sign-in code on the first connection, enter it in the terminal that launched the app. TeleDM reuses the saved session on later connections.
 
-## Queue and download files
+### 4️⃣ Command-Line Help
+
+```powershell
+.\.venv\Scripts\teledm.exe --help
+.\.venv\Scripts\teledm.exe --version
+.\.venv\Scripts\teledm.exe info
+```
+
+## 🔐 Getting API Credentials
+
+1. Sign in to Telegram’s developer portal and open **API development tools**. [Telegram developer portal](https://my.telegram.org/)
+2. Create an application to get an API ID and API hash. [Telegram’s API credential instructions](https://core.telegram.org/api/obtaining_api_id)
+3. Run `teledm config` and enter the API ID, API hash, and phone number when prompted.
+
+Keep your API credentials and session files private.
+
+## 📥 Queue and Download Files
 
 1. Open **Browse Chats and Topics**. Choose a joined channel or group and a forum topic if available. Choose **Entire chat** for a chat without topics.
 2. If a Telegram post's **Download** link opens a separate Files channel, open **Open Files Link** in the browser dialog and paste that Telegram link or a message link from the Files channel. Join private channels in Telegram before opening their links.
@@ -29,14 +91,14 @@ Click **Connect** after launching TeleDM. If Telegram asks for a sign-in code on
 
 Use **Add Download** for a single Telegram attachment. Its dialog takes a numeric **Chat ID**, a positive **Message ID**, and an optional file name. Use the actual numeric chat ID, including the leading minus sign for a channel. The message ID is the final number in the attachment's Telegram message link.
 
-### Monitor and manage the queue
+### 📊 Monitor and Manage the Queue
 
 - **Downloads** shows total size, downloaded bytes, current speed, status, and a progress bar with a centered percentage. Chat and message IDs appear in their own column. Queue counts and the remaining known size appear above the table.
 - Click a column heading to sort. TeleDM remembers the sort direction and both filters. **Hide Skipped** hides skipped rows, and **Possible Duplicate** shows rows that need review.
 - Use **Pause Queue** to pause all transfers. Right-click one or more selected rows for **Pause Selected** or **Resume Selected**. The same menu includes **Retry**, **Cancel**, and **Remove**.
 - **Clear Queue** removes waiting, queued, paused, possible duplicate, and failed rows. **Clear Completed** removes completed, skipped, and cancelled history. These actions remove entries from the list. Files stay on disk, and **Clear Queue** lets active transfers continue.
 
-## Download and library folders
+## 📁 Download and Library Folders
 
 In **Settings**, set **Download folder** for new files and optionally set **Library folder** to point to an existing archive collection. With a blank library setting, TeleDM checks the download folder for duplicates and newer versions.
 
@@ -46,7 +108,7 @@ On connection, TeleDM redirects pending queue destinations to the configured dow
 
 TeleDM uses Telegram's attachment names when it can. It adds a numeric suffix to avoid collisions and keeps matching split-volume suffixes together when it assigns a destination.
 
-## Review duplicates
+## 🔎 Review Duplicates
 
 Enable **Skip older archives** to compare versions during folder checks and before starting selected files. TeleDM looks for newer RAR, ZIP, and 7z archives in the library or, if you have no library folder configured, in the download folder. Readable, standalone matches in the same format can be skipped automatically. Split sets, different formats, and other uncertain matches can be flagged as **Possible Duplicate**.
 
@@ -65,7 +127,7 @@ Click **Test Result** to sort failed archives first. Click it again for passed a
 
 Drag headers to reorder columns or drag their dividers to resize them. TeleDM remembers the column layout and the review window's size and position. **Reset Layout** asks for confirmation before restoring the default column order and widths. Your test results and filter are preserved.
 
-## Transfer settings
+## 🔧 Transfer Settings
 
 **Settings** saves and applies the download folder, library folder, concurrent download limit, retry attempts, retry delay, **Skip older archives**, and the single-download method. Raising the limit can start more queued files immediately. Lowering it lets current transfers finish before starting more. Active transfers keep their current file destinations.
 
@@ -77,15 +139,7 @@ Drag headers to reorder columns or drag their dividers to resize them. TeleDM re
 
 With concurrency set to `2` or more, each file uses the standard method. Small files also use the standard method. The parallel methods can fall back to the standard downloader, so throughput can vary by file and Telegram connection.
 
-## CLI and local data
-
-From the project folder on Windows:
-
-```powershell
-.\.venv\Scripts\teledm.exe --help
-.\.venv\Scripts\teledm.exe --version
-.\.venv\Scripts\teledm.exe info
-```
+## 📍 File Locations
 
 `teledm info` shows your application data directory and configuration path. On Windows, the default directory is `%LOCALAPPDATA%\ADPer\TeleDM`.
 
@@ -96,13 +150,48 @@ From the project folder on Windows:
 | `teledmlog.log` | Application log |
 | `sessions/` | Telegram sign-in session |
 
-Keep your API credentials and session files private.
+## 💡 Tips & FAQ
 
-## Build from source
+### Can I download from private channels?
+
+Yes, if you’ve joined the channel in Telegram and the channel allows saving its content.
+
+### Do I need to requeue files after changing folders?
+
+Reconnect to redirect queued entries, or pause the queue and click **Check Download Folder** before you resume. TeleDM leaves existing files in place and can use verified partials available in the new destination.
+
+## 🛠️ Development
+
+### Build from source
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 .\.venv\Scripts\python.exe -m pip wheel --no-deps --wheel-dir .\dist .
 ```
 
-The wheel is written to `dist`. TeleDM is licensed under the [MIT License](LICENSE).
+The wheel is written to `dist`.
+
+### 🏗️ Project Structure
+
+```text
+TeleDM/
+├── src/TeleDM/
+│   ├── cli.py              # CLI commands
+│   ├── gui.py              # Tkinter interface
+│   ├── telegramClient.py   # Telegram sessions and transfers
+│   ├── downloadManager.py  # Queue and folder checks
+│   ├── archiveVersions.py  # Version matching and integrity tests
+│   └── database.py        # SQLite queue and review data
+├── docs/                  # Additional documentation
+└── pyproject.toml         # Build and package configuration
+```
+
+## 🤝 Support & Community
+
+Found a bug or have an idea? [🐛 Report an issue](https://github.com/Jusedawg/TeleDM/issues)
+
+## 📄 License
+
+TeleDM is licensed under the [MIT License](LICENSE).
+
+[⬆️ Back to Top](#-telegram-download-manager-v120)

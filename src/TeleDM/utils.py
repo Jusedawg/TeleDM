@@ -12,6 +12,10 @@ Features
 from __future__ import annotations
 
 import logging
+import os
+from copy import deepcopy
+from tempfile import NamedTemporaryFile
+import re
 import logging.handlers
 import queue
 import atexit
@@ -38,6 +42,49 @@ DATABASE_FILE_NAME = "teledmdb.db"
 DEFAULT_MAX_LOG_BYTES = 5 * 1024 * 1024  # 5 MB
 DEFAULT_LOG_BACKUP_COUNT = 5
 
+ZIP_VOLUME_NAME = re.compile(r"(.+?)(\.z[0-9]{2,}|\.zip\.[0-9]{3,})", re.IGNORECASE)
+OTHER_ARCHIVE_VOLUME_NAME = re.compile(r"(.+?)(\.part[0-9]+\.rar|\.r[0-9]{2,}|\.(?:7z|rar)\.[0-9]{3,})", re.IGNORECASE)
+IMAGE_VIDEO_EXTENSIONS = frozenset({
+    ".apng", ".avif", ".bmp", ".gif", ".heic", ".heif", ".ico", ".jfif", ".jpeg", ".jpg",
+    ".jxl", ".png", ".svg", ".svgz", ".tif", ".tiff", ".webp",
+    ".3gp", ".3g2", ".avi", ".flv", ".m2ts", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg",
+    ".mpg", ".mts", ".ogv", ".vob", ".webm", ".wmv",
+})
+
+
+def archive_selection_key(file_name: str):
+    """Return the archive basename, volume layout, and whether the name is a split part."""
+    volume = ZIP_VOLUME_NAME.fullmatch(file_name)
+    if volume:
+        series, suffix = volume.groups()
+        layout = "numbered zip" if suffix.casefold().startswith(".zip.") else "zip"
+        return series.casefold(), layout, True
+
+    volume = OTHER_ARCHIVE_VOLUME_NAME.fullmatch(file_name)
+    if volume:
+        series, suffix = volume.groups()
+        suffix = suffix.casefold()
+        if suffix.startswith(".part"):
+            layout = "multipart rar"
+        elif suffix.startswith(".r") and not suffix.startswith(".rar."):
+            layout = "legacy rar"
+        else:
+            layout = suffix.rsplit(".", 1)[0]
+        return series.casefold(), layout, True
+
+    stem, suffix = Path(file_name).stem, Path(file_name).suffix.casefold()
+    if suffix == ".zip":
+        return stem.casefold(), "zip", False
+    if suffix == ".rar":
+        return stem.casefold(), "legacy rar", False
+    if suffix == ".7z":
+        return stem.casefold(), "7z", False
+    return None
+
+
+def is_image_or_video(file_name: str, mime_type: str = "") -> bool:
+    return mime_type.casefold().startswith(("image/", "video/")) or Path(file_name).suffix.casefold() in IMAGE_VIDEO_EXTENSIONS
+
 # --------------------------
 # Dataclasses for typed configs
 # --------------------------
@@ -47,6 +94,13 @@ class TelegramConfig:
     api_hash: Optional[str] = None
     phone: Optional[str] = None
 
+SINGLE_DOWNLOAD_METHODS = {
+    "parallel": "Parallel chunks",
+    "multiple_connections": "Multiple connections",
+    "standard": "Standard",
+}
+
+
 @dataclass
 class DownloadConfig:
     download_path: str
@@ -54,6 +108,8 @@ class DownloadConfig:
     chunk_size: int = 1 * 1024 * 1024  # 1 MiB
     retry_attempts: int = 5
     retry_delay: int = 5  # seconds
+    single_download_method: str = "parallel"
+    library_path: str = ""
 
 
 # --------------------------
@@ -244,9 +300,9 @@ class ConfigManager:
             # Create a default template with empty values where appropriate
             template = configparser.ConfigParser()
             template["telegram"] = {
-                    "api_id": None,
-                    "api_hash": None,
-                    "phone": None
+                    "api_id": "",
+                    "api_hash": "",
+                    "phone": ""
             }
             template["downloads"] = {
                 "download_path": get_default_download_dir(),
@@ -271,15 +327,37 @@ class ConfigManager:
             self._logger.exception("Failed to read config file %s: %s", self.config_path, exc)
             raise
 
+    def _write_config(self, config) -> None:
+        path = Path(self.config_path)
+        temporary = None
+        try:
+            with NamedTemporaryFile(mode="w", encoding="utf-8", newline="\r\n", dir=path.parent,
+                                    prefix=".teledm-settings-", delete=False) as stream:
+                temporary = Path(stream.name)
+                config.write(stream)
+            os.replace(temporary, path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        self._logger.info("Configuration saved to %s", path)
+
     def save(self) -> None:
         """Persist current in-memory config to disk."""
         try:
-            with open(self.config_path, "w", encoding="utf-8") as fh:
-                self._cfg.write(fh)
-            self._logger.info("Configuration saved to %s", self.config_path)
+            self._write_config(self._cfg)
         except Exception:
             self._logger.exception("Failed to save config to %s", self.config_path)
-            pass # Don't raise during cleanup
+
+    def set_options(self, sections) -> None:
+        """Save a set of options together and keep the current settings on failure."""
+        candidate = deepcopy(self._cfg)
+        for section, options in sections.items():
+            if not candidate.has_section(section):
+                candidate.add_section(section)
+            for option, value in options.items():
+                candidate.set(section, option, str(value))
+        self._write_config(candidate)
+        self._cfg = candidate
 
     # ----- getters (typed) -----
     def get_telegram_config(self) -> TelegramConfig:
@@ -308,6 +386,9 @@ class ConfigManager:
             chunk_size = int(self._cfg.get(sec, "chunk_size", fallback=str(1 * 1024 * 1024)))
             retry_attempts = int(self._cfg.get(sec, "retry_attempts", fallback="5"))
             retry_delay = int(self._cfg.get(sec, "retry_delay", fallback="5"))
+            method = self._cfg.get(sec, "single_download_method", raw=True, fallback="parallel")
+            if method not in SINGLE_DOWNLOAD_METHODS:
+                method = "parallel"
 
             return DownloadConfig(
                 download_path=str(Path(download_path).expanduser()),
@@ -315,6 +396,8 @@ class ConfigManager:
                 chunk_size=chunk_size,
                 retry_attempts=retry_attempts,
                 retry_delay=retry_delay,
+                single_download_method=method,
+                library_path=self._cfg.get(sec, "library_path", raw=True, fallback="").strip(),
             )
         except Exception:
             self._logger.exception("Error reading download configuration; using defaults.")

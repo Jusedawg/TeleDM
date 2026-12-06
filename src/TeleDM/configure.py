@@ -23,9 +23,9 @@ def main():                 #TODO: integrate into main application flow
 
         template = configparser.ConfigParser()
         template["telegram"] = {
-                "api_id": None,
-                "api_hash": None,
-                "phone": None
+                "api_id": "",
+                "api_hash": "",
+                "phone": ""
         }
         template["downloads"] = {
             "download_path": str(Path.home() / DOWNLOAD_DIR_NAME),

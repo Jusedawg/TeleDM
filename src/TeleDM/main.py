@@ -54,6 +54,8 @@ def main():
         "max_concurrent_downloads": download_config.max_concurrent_downloads,
         "retry_attempts": download_config.retry_attempts,
         "retry_delay": download_config.retry_delay,
+        "single_download_method": download_config.single_download_method,
+        "library_path": download_config.library_path,
     }
     download_manager = DownloadManager(config_dict, telegram_client)
     

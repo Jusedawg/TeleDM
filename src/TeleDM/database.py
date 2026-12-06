@@ -53,13 +53,14 @@ class DownloadRecord:
 class Database:
     """Async-safe SQLite database for storing download information."""
 
-    def __init__(self, db_path: Optional[str] = None):
+    def __init__(self, db_path: Optional[str] = None, *, register_cleanup: bool = True):
         self.db_path = db_path or get_database_path()
         self.logger = LogManager.get("Database")
         self._lock = asyncio.Lock()
         self._conn: Optional[aiosqlite.Connection] = None
 
-        atexit.register(lambda: asyncio.run(self.close()))
+        if register_cleanup:
+            atexit.register(lambda: asyncio.run(self.close()))
 
     # ---------------------- LIFECYCLE ----------------------
 
@@ -124,6 +125,16 @@ class Database:
         """):
             pass
 
+        async with self._conn.execute("""
+            CREATE TABLE IF NOT EXISTS archive_test_results (
+                archive_key TEXT PRIMARY KEY,
+                fingerprint TEXT NOT NULL,
+                verdict TEXT NOT NULL,
+                detail TEXT NOT NULL
+            )
+        """):
+            pass
+
         await self._conn.commit()
         self.logger.info("Database schema created.")
 
@@ -175,19 +186,23 @@ class Database:
                            download_path: Optional[str] = None,
                            chat_id: Optional[str] = None,
                            message_id: Optional[int] = None,
-                           metadata: Optional[Dict] = None) -> int:
+                           metadata: Optional[Dict] = None,
+                           skip_existing: bool = False, held: bool = False) -> Optional[int]:
         """Insert a new download item."""
         async with self._lock:
             q = """
                 INSERT OR IGNORE INTO downloads
-                (file_id, file_name, file_size, download_path, chat_id, message_id, metadata)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                (file_id, file_name, file_size, download_path, chat_id, message_id, metadata, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """
 
             md = json.dumps(metadata) if metadata else None
-            await self._conn.execute(q, (file_id, file_name, file_size,
-                                         download_path, chat_id, message_id, md))
+            status = "held" if held else "pending"
+            async with self._conn.execute(q, (file_id, file_name, file_size, download_path, chat_id, message_id, md, status)) as cursor:
+                inserted = cursor.rowcount == 1
             await self._conn.commit()
+            if skip_existing and not inserted:
+                return None
 
             # Fetch row id
             async with self._conn.execute(
@@ -197,14 +212,163 @@ class Database:
                 self.logger.info(f"Added/exists: {file_name} → DB ID {row['id']}")
                 return row["id"]
 
-    async def update_progress(self, file_id: str, *, progress: float, downloaded_bytes: int):
-        """Update progress for a download."""
+    async def release_held_download(self, file_id: str) -> Optional[DownloadRecord]:
+        return await self.transition_download(file_id, ("held",), "pending")
+
+    async def transition_download(self, file_id: str, current_statuses: tuple, status: str) -> Optional[DownloadRecord]:
+        records = await self.transition_downloads((file_id,), current_statuses, status)
+        return records[0] if records else None
+
+    async def transition_downloads(self, file_ids, current_statuses: tuple, status: str) -> List[DownloadRecord]:
+        placeholders = ", ".join("?" for _ in current_statuses)
+        records = []
+        async with self._lock:
+            try:
+                for file_id in dict.fromkeys(file_ids):
+                    async with self._conn.execute(
+                        f"UPDATE downloads SET status = ?, error_message = NULL WHERE file_id = ? AND status IN ({placeholders})",
+                        (status, file_id, *current_statuses),
+                    ) as cursor:
+                        changed = cursor.rowcount == 1
+                    if changed:
+                        async with self._conn.execute("SELECT * FROM downloads WHERE file_id = ?", (file_id,)) as cursor:
+                            records.append(self._row_to_record(await cursor.fetchone()))
+                await self._conn.commit()
+            except BaseException:
+                await self._conn.rollback()
+                raise
+        return records
+
+    async def begin_download(self, record_id: int) -> Optional[DownloadRecord]:
+        async with self._lock:
+            async with self._conn.execute(
+                "UPDATE downloads SET status = 'downloading', error_message = NULL, started_at = CURRENT_TIMESTAMP "
+                "WHERE id = ? AND status = 'pending'", (record_id,)
+            ) as cursor:
+                started = cursor.rowcount == 1
+            row = None
+            if started:
+                async with self._conn.execute("SELECT * FROM downloads WHERE id = ?", (record_id,)) as cursor:
+                    row = await cursor.fetchone()
+            await self._conn.commit()
+            return self._row_to_record(row) if row else None
+
+    async def get_archive_test_results(self, identities):
+        results = {}
+        async with self._lock:
+            for index, (key, fingerprint) in identities.items():
+                async with self._conn.execute(
+                    "SELECT verdict, detail FROM archive_test_results WHERE archive_key = ? AND fingerprint = ?",
+                    (key, fingerprint),
+                ) as cursor:
+                    row = await cursor.fetchone()
+                if row is not None:
+                    results[index] = (row["verdict"], row["detail"])
+        return results
+
+    async def save_archive_test_results(self, results):
+        async with self._lock:
+            try:
+                async with self._conn.executemany(
+                    """
+                    INSERT INTO archive_test_results (archive_key, fingerprint, verdict, detail) VALUES (?, ?, ?, ?)
+                    ON CONFLICT(archive_key) DO UPDATE SET
+                        fingerprint = excluded.fingerprint, verdict = excluded.verdict, detail = excluded.detail
+                    """,
+                    results,
+                ):
+                    pass
+                await self._conn.commit()
+            except BaseException:
+                await self._conn.rollback()
+                raise
+
+    async def mark_archive_matches(self, changes, *, review_only=False):
+        if not changes:
+            return set()
+        changed = set()
+        async with self._lock:
+            try:
+                await self._conn.execute("BEGIN IMMEDIATE")
+                for status, reason, file_id in changes:
+                    async with self._conn.execute("""
+                        SELECT metadata FROM downloads
+                        WHERE file_id = ? AND (status = 'possible_duplicate' OR (status = 'held' AND NOT ?))
+                    """, (file_id, review_only)) as cursor:
+                        row = await cursor.fetchone()
+                    if row is None or (row["metadata"] and json.loads(row["metadata"]).get("duplicate_approved")):
+                        continue
+                    await self._conn.execute(
+                        "UPDATE downloads SET status = ?, error_message = ? WHERE file_id = ?",
+                        (status, reason, file_id),
+                    )
+                    changed.add(file_id)
+                await self._conn.commit()
+            except BaseException:
+                await self._conn.rollback()
+                raise
+        return changed
+
+    async def approve_possible_duplicates(self, file_ids):
+        count = 0
+        async with self._lock:
+            try:
+                await self._conn.execute("BEGIN IMMEDIATE")
+                for file_id in dict.fromkeys(file_ids):
+                    async with self._conn.execute(
+                        "SELECT metadata FROM downloads WHERE file_id = ? AND status = 'possible_duplicate'", (file_id,)
+                    ) as cursor:
+                        row = await cursor.fetchone()
+                    if row is None:
+                        continue
+                    metadata = json.loads(row["metadata"]) if row["metadata"] else {}
+                    metadata["duplicate_approved"] = True
+                    await self._conn.execute(
+                        "UPDATE downloads SET status = 'held', error_message = NULL, metadata = ? WHERE file_id = ?",
+                        (json.dumps(metadata), file_id),
+                    )
+                    count += 1
+                await self._conn.commit()
+            except BaseException:
+                await self._conn.rollback()
+                raise
+        return count
+
+    async def reconcile_queued_files(self, found, retargeted, sizes):
+        async with self._lock:
+            try:
+                async with self._conn.executemany("""
+                    UPDATE downloads
+                    SET file_name = ?, download_path = ?, file_size = ?, downloaded_bytes = ?, progress = 100,
+                        status = 'completed', error_message = NULL, completed_at = CURRENT_TIMESTAMP
+                    WHERE id = ? AND status IN ('held', 'pending', 'paused', 'possible_duplicate')
+                """, found) as cursor:
+                    completed = cursor.rowcount
+                async with self._conn.executemany("""
+                    UPDATE downloads
+                    SET file_name = ?, download_path = ?
+                    WHERE id = ? AND status IN ('held', 'pending', 'paused', 'possible_duplicate')
+                """, retargeted) as cursor:
+                    moved = cursor.rowcount
+                async with self._conn.executemany("""
+                    UPDATE downloads SET file_size = ?
+                    WHERE id = ? AND file_size IS NULL AND status IN ('held', 'pending', 'paused', 'possible_duplicate')
+                """, sizes):
+                    pass
+                await self._conn.commit()
+            except BaseException:
+                await self._conn.rollback()
+                raise
+            return completed, moved
+
+    async def update_progress(self, file_id: str, *, progress: float, downloaded_bytes: int, file_size: Optional[int] = None):
+        """Update progress and the reported total size for a download."""
         async with self._lock:
             await self._conn.execute("""
                 UPDATE downloads
-                SET progress = ?, downloaded_bytes = ?
+                SET progress = ?, downloaded_bytes = ?, file_size = COALESCE(?, file_size)
                 WHERE file_id = ?
-            """, (progress, downloaded_bytes, file_id))
+            """, (progress, downloaded_bytes, file_size, file_id))
             await self._conn.commit()
 
     async def update_status(self, file_id: str, status: str,
@@ -237,14 +401,16 @@ class Database:
 
             self.logger.info(f"{file_id} status → {status}")
 
-    async def increment_retry(self, file_id: str):
+    async def queue_retry(self, record_id: int) -> bool:
         async with self._lock:
-            await self._conn.execute("""
+            async with self._conn.execute("""
                 UPDATE downloads
-                SET retry_count = retry_count + 1
-                WHERE file_id = ?
-            """, (file_id,))
+                SET status = 'pending', retry_count = retry_count + 1
+                WHERE id = ? AND status = 'downloading'
+            """, (record_id,)) as cursor:
+                queued = cursor.rowcount == 1
             await self._conn.commit()
+            return queued
 
     # --------------------------------------------------------------------------
     # READ METHODS
@@ -258,15 +424,28 @@ class Database:
                 row = await cursor.fetchone()
                 return self._row_to_record(row) if row else None
 
-    async def get_pending_downloads(self) -> List[DownloadRecord]:
+    async def recover_pending_downloads(self) -> List[DownloadRecord]:
         async with self._lock:
+            async with self._conn.execute(
+                "UPDATE downloads SET status = 'pending' WHERE status = 'downloading'"
+            ):
+                pass
             async with self._conn.execute("""
                 SELECT * FROM downloads
-                WHERE status IN ('pending', 'paused', 'failed')
+                WHERE status = 'pending'
                 ORDER BY created_at ASC
             """) as cursor:
                 rows = await cursor.fetchall()
-                return [self._row_to_record(r) for r in rows]
+            await self._conn.commit()
+            return [self._row_to_record(row) for row in rows]
+
+    async def get_reserved_paths(self) -> Dict[str, str]:
+        async with self._lock:
+            async with self._conn.execute("""
+                SELECT download_path, file_id FROM downloads
+                WHERE status IN ('held', 'pending', 'downloading', 'paused', 'possible_duplicate') AND download_path IS NOT NULL
+            """) as cursor:
+                return {row["download_path"]: row["file_id"] for row in await cursor.fetchall()}
 
     async def get_all_downloads(self) -> List[DownloadRecord]:
         async with self._lock:
@@ -287,11 +466,18 @@ class Database:
             await self._conn.commit()
             self.logger.info(f"Deleted {file_id} from database.")
 
+    async def delete_queued(self) -> int:
+        async with self._lock:
+            async with self._conn.execute("DELETE FROM downloads WHERE status IN ('held', 'pending', 'paused', 'possible_duplicate', 'failed')") as cursor:
+                removed = cursor.rowcount
+            await self._conn.commit()
+            return removed
+
     async def delete_completed(self) -> int:
         async with self._lock:
             cursor = await self._conn.execute("""
                 DELETE FROM downloads
-                WHERE status IN ('completed', 'cancelled')
+                WHERE status IN ('completed', 'cancelled', 'skipped')
             """)
             await self._conn.commit()
             cnt = cursor.rowcount

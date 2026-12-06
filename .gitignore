@@ -130,6 +130,10 @@ dmypy.json
 
 # Application specific
 config.ini
+teledmcfg.ini
+*.session
+*.session-journal
+downloads.db-*
 downloads.db
 test.db
 logs/

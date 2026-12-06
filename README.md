@@ -156,6 +156,12 @@ With concurrency set to `2` or more, each file uses the standard method. Small f
 
 ![TeleDM main window showing the download queue, progress bars, and download controls](docs/screenshots/main-window.png)
 
+### Review Duplicates
+
+![Illustration of Review Duplicates with archive names obscured and sample test results](docs/screenshots/review-duplicates.png)
+
+*Illustration with sample results. Archive names are obscured.*
+
 ## 💡 Tips & FAQ
 
 ### Can I download from private channels?

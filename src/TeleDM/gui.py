@@ -361,7 +361,7 @@ class TeleDMGUI:
                 self.download_manager.status_callbacks.append(self._on_download_event)
 
                 future = self._run_async(self.download_manager.start(output_dir=output_dir))
-                future.result(timeout=10)
+                future.result()
 
                 self.root.after(0, lambda: self.status_var.set("Connected"))
                 self.root.after(0, lambda: self.connect_btn.configure(text="Disconnect", state="normal"))
@@ -1477,8 +1477,10 @@ class TeleDMGUI:
             self.check_folder_btn.configure(state="normal")
             try:
                 result, matches, redirected = future.result()
-                checked, found, moved, unknown, _ = result
+                checked, found, moved, unknown, partials = result
                 summary = f"Checked {checked:,} queued files. Marked {found:,} complete."
+                if partials:
+                    summary += f" Found {partials:,} verified partial downloads."
                 if redirected:
                     summary += f" Updated the download folder for {redirected:,} queued files."
                 if moved:

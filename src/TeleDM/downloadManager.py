@@ -14,6 +14,7 @@ Features:
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 import re
 import atexit
@@ -21,6 +22,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from itertools import count
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Dict, Any
 
 from .archiveVersions import ArchiveMatch, archive_test_identity, find_archive_matches
@@ -201,7 +203,7 @@ class DownloadManager:
     def _matches_existing_file(path, size):
         try:
             return size is not None and path.is_file() and path.stat().st_size == size
-        except FileNotFoundError:
+        except OSError:
             return False
 
     @staticmethod
@@ -265,12 +267,41 @@ class DownloadManager:
             try:
                 if not path.is_file() or not 0 < path.stat().st_size < size:
                     continue
-            except FileNotFoundError:
+            except OSError:
                 continue
             matched = await self.telegram.matching_partial_size(chat_id, message_id, path, size)
             if matched:
                 found[path] = matched
         return found
+
+    @staticmethod
+    def _copy_library_partial(source, destination, length):
+        """Publish a verified library prefix without replacing an existing download."""
+        temporary = None
+        try:
+            before = source.stat()
+            if before.st_size != length:
+                return False
+            with source.open("rb") as incoming, NamedTemporaryFile(dir=destination.parent, prefix=".teledm-", delete=False) as outgoing:
+                temporary = Path(outgoing.name)
+                remaining = length
+                while remaining:
+                    chunk = incoming.read(min(remaining, 1024 * 1024))
+                    if not chunk:
+                        return False
+                    outgoing.write(chunk)
+                    remaining -= len(chunk)
+            after = source.stat()
+            if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
+                return False
+            if os.name == "nt":
+                temporary.rename(destination)
+            else:
+                os.link(temporary, destination)
+            return True
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
     def _library_directory(self, output_directory):
         if not self.library_path:
@@ -424,10 +455,18 @@ class DownloadManager:
             numbers = self._folder_ordinals(directory)
             for batch in batches.values():
                 entries = [(record.id, path.name, record.file_size) for record, path in batch]
-                paths = self._choose_destinations(directory, entries, reserved, numbers=numbers)
+                partials = {}
+                for record, old_path in batch:
+                    alternatives = (directory / self._numbered_filename(old_path.name, number) for number in numbers)
+                    available = [path for path in alternatives if not (reserved.get(path, set()) - {record.id})]
+                    checked = await self._find_partial_copies(record.chat_id, record.message_id, available, record.file_size)
+                    partials.update({(record.id, path): length for path, length in checked.items()})
+                paths = self._choose_destinations(directory, entries, reserved, partials=partials, numbers=numbers)
                 for (record, _), target in zip(batch, paths):
                     reserved.setdefault(target, set()).add(record.id)
-                    destinations.append((target.name, str(target), record.id, record.download_path))
+                    length = partials.get((record.id, target), 0)
+                    progress = 100 * length / record.file_size if length else 0
+                    destinations.append((target.name, str(target), progress, length, record.id, record.download_path))
             return await self.db.move_queued_destinations(destinations)
 
     async def check_download_folder(self, output_dir, *, file_ids=None, use_original_names=False):
@@ -466,21 +505,44 @@ class DownloadManager:
                 name = self._safe_attachment_name(info["file_name"]) if info["file_name"] else original
                 known_info[record.id] = (name, size)
 
-        numbers = self._folder_ordinals(directory) if use_original_names else (1,)
+        numbers = self._folder_ordinals(directory)
+        try:
+            library_numbers = sorted(self._folder_ordinals(library)) if library is not None and library.is_dir() else (1,)
+        except OSError as exc:
+            self.logger.warning("Could not list the library folder: %s", exc)
+            library_numbers = (1,)
         partials = {}
-        if use_original_names:
-            reserved_now = {Path(path).resolve(): owner for path, owner in (await self.db.get_reserved_paths()).items()}
-            for record in snapshot:
-                if record.status not in queued_status or not record.chat_id or not record.message_id:
-                    continue
-                if selected is not None and record.file_id not in selected:
-                    continue
-                name, size = known_info.get(record.id, (self._original_queued_name(record), record.file_size))
-                alternatives = {directory / self._numbered_filename(name, number) for number in numbers}
-                alternatives.add(directory / Path(record.file_name).name)
-                available = [path for path in alternatives if reserved_now.get(path, record.file_id) == record.file_id]
-                checked = await self._find_partial_copies(record.chat_id, record.message_id, available, size)
-                partials.update({(record.id, path): length for path, length in checked.items()})
+        library_partials = {}
+        library_names = {}
+        reuse_output = set()
+        reserved_now = {Path(path).resolve(): owner for path, owner in (await self.db.get_reserved_paths()).items()}
+        for record in snapshot:
+            if record.status not in queued_status or (selected is not None and record.file_id not in selected):
+                continue
+            name, size = known_info.get(record.id, (self._original_queued_name(record), record.file_size))
+            saved_name = Path(record.file_name).name
+            names = tuple(dict.fromkeys((saved_name, *(self._numbered_filename(name, number) for number in library_numbers))))
+            library_names[record.id] = names
+            if not record.chat_id or not record.message_id or not size:
+                continue
+            alternatives = {directory / self._numbered_filename(name, number) for number in numbers}
+            alternatives.add(directory / saved_name)
+            available = [path for path in alternatives if reserved_now.get(path, record.file_id) == record.file_id]
+            library_paths = [library / filename for filename in names] if library is not None else []
+            library_paths = [path for path in library_paths if path not in reserved_now]
+            if any(self._matches_existing_file(path, size) for path in available):
+                reuse_output.add(record.id)
+                continue
+            if any(self._matches_existing_file(path, size) for path in library_paths):
+                continue
+            checked = await self._find_partial_copies(record.chat_id, record.message_id, (*available, *library_paths), size)
+            for path, length in checked.items():
+                if path.parent == library:
+                    if length > library_partials.get(record.id, (None, 0))[1]:
+                        library_partials[record.id] = path, length
+                else:
+                    partials[record.id, path] = length
+                    reuse_output.add(record.id)
 
         async with self.destination_lock:
             if not self.running:
@@ -548,7 +610,7 @@ class DownloadManager:
                     claimed.update(targets)
                     for record, _, original, _ in group:
                         reserved.setdefault(original, set()).add(record.id)
-                elif use_original_names and ids <= candidates.keys() and len(targets) == len(group):
+                elif (use_original_names or ids & reuse_output) and ids <= candidates.keys() and len(targets) == len(group):
                     # Keep any already downloaded volume with the rest of its set.
                     existing_saved = any(
                         saved != original and (self._matches_existing_file(saved, size) or partials.get((record.id, saved)))
@@ -563,17 +625,19 @@ class DownloadManager:
 
             found = []
             retargeted = []
+            partial_progress = []
             unknown = 0
             resumed = 0
             for record, saved, original, size in candidates.values():
                 if size is None:
                     unknown += 1
-                library_copy = self._library_copy(library, (original.name, saved.name), size, reserved)
+                names = library_names.get(record.id, (original.name, saved.name))
+                library_copy = self._library_copy(library, names, size, reserved)
                 if library_copy is not None:
                     found.append((library_copy.name, str(library_copy), size, size, record.id))
                     continue
                 destination = planned.get(record.id)
-                if use_original_names and record.id not in strict_split:
+                if (use_original_names or record.id in reuse_output) and record.id not in strict_split:
                     if not (reserved.get(saved, set()) - {record.id}) and self._matches_existing_file(saved, size):
                         destination = saved
                     else:
@@ -585,32 +649,43 @@ class DownloadManager:
                                 and not (reserved.get(saved, set()) - {record.id}) and self._matches_existing_file(saved, saved_partial)):
                             destination = saved
                         reserved.setdefault(destination, set()).add(record.id)
-                if destination is not None:
-                    if self._matches_existing_file(destination, size):
-                        found.append((destination.name, str(destination), size, size, record.id))
-                    else:
-                        resumed += bool(partials.get((record.id, destination)))
-                        if Path(record.download_path or "") != destination:
-                            retargeted.append((destination.name, str(destination), record.id))
+                if destination is None:
+                    if record.id in use_original:
+                        destination = original
+                    elif not (reserved.get(saved, set()) - {record.id}) and (
+                        Path(record.download_path or "") == saved or self._matches_existing_file(saved, size)
+                    ):
+                        destination = saved
+                    if (destination is None or not self._matches_existing_file(destination, size)) and record.id not in strict_split:
+                        if not (reserved.get(original, set()) - {record.id}) and self._matches_existing_file(original, size):
+                            destination = original
+                if destination is None:
                     continue
-                if size is None:
+                if self._matches_existing_file(destination, size):
+                    found.append((destination.name, str(destination), size, size, record.id))
                     continue
-                if record.id in use_original:
-                    if self._matches_existing_file(original, size):
-                        found.append((original.name, str(original), size, size, record.id))
-                    else:
-                        resumed += bool(partials.get((record.id, original)))
-                        if saved != original or Path(record.download_path or "") != original:
-                            retargeted.append((original.name, str(original), record.id))
-                elif not (reserved.get(saved, set()) - {record.id}) and self._matches_existing_file(saved, size):
-                    found.append((saved.name, str(saved), size, size, record.id))
-                elif record.id not in strict_split and not (reserved.get(original, set()) - {record.id}) and self._matches_existing_file(original, size):
-                    found.append((original.name, str(original), size, size, record.id))
-                elif partials.get((record.id, saved)) and Path(record.download_path or "") == saved:
-                    resumed += 1
+
+                length = partials.get((record.id, destination), 0)
+                if length and not self._matches_existing_file(destination, length):
+                    length = 0
+                source, source_length = library_partials.get(record.id, (None, 0))
+                if source is not None and source not in reserved and not destination.exists():
+                    try:
+                        if await asyncio.to_thread(self._copy_library_partial, source, destination, source_length):
+                            length = source_length
+                    except OSError as exc:
+                        self.logger.warning("Could not reuse the library partial for %s: %s", destination.name, exc)
+
+                stored_path = record.download_path
+                if Path(stored_path or "") != destination:
+                    stored_path = str(destination)
+                    retargeted.append((destination.name, stored_path, record.id))
+                progress = 100 * length / size if length else 0
+                partial_progress.append((length, progress, record.id, stored_path))
+                resumed += bool(length)
 
             sizes = [(size, record_id) for record_id, (_, size) in known_info.items() if size is not None]
-            completed, moved = await self.db.reconcile_queued_files(found, retargeted, sizes)
+            completed, moved = await self.db.reconcile_queued_files(found, retargeted, sizes, partial_progress)
             return len(candidates), completed, moved, unknown, resumed
 
     @staticmethod
@@ -985,8 +1060,9 @@ class DownloadManager:
         pending = await self.db.recover_pending_downloads()
         if output_dir:
             moved = await self.move_queue_to_download_folder(output_dir)
+            await self.check_download_folder(output_dir)
+            pending = await self.db.recover_pending_downloads()
             if moved:
-                pending = await self.db.recover_pending_downloads()
                 self.logger.info("Updated the download folder for %s queued files.", moved)
         for rec in pending:
             self._enqueue_record(rec)

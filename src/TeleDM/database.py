@@ -334,7 +334,7 @@ class Database:
                 raise
         return count
 
-    async def reconcile_queued_files(self, found, retargeted, sizes):
+    async def reconcile_queued_files(self, found, retargeted, sizes, partial_progress):
         async with self._lock:
             try:
                 async with self._conn.executemany("""
@@ -354,6 +354,13 @@ class Database:
                     UPDATE downloads SET file_size = ?
                     WHERE id = ? AND file_size IS NULL AND status IN ('held', 'pending', 'paused', 'possible_duplicate')
                 """, sizes):
+                    pass
+                async with self._conn.executemany("""
+                    UPDATE downloads
+                    SET downloaded_bytes = ?, progress = ?
+                    WHERE id = ? AND download_path = ?
+                        AND status IN ('held', 'pending', 'paused', 'possible_duplicate')
+                """, partial_progress):
                     pass
                 await self._conn.commit()
             except BaseException:
@@ -429,7 +436,7 @@ class Database:
             try:
                 async with self._conn.executemany("""
                     UPDATE downloads
-                    SET file_name = ?, download_path = ?, progress = 0, downloaded_bytes = 0
+                    SET file_name = ?, download_path = ?, progress = ?, downloaded_bytes = ?
                     WHERE id = ? AND download_path = ?
                         AND status IN ('held', 'pending', 'paused', 'possible_duplicate', 'failed')
                 """, destinations) as cursor:
